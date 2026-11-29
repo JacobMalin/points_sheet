@@ -1402,6 +1402,8 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
                   controller: _controllers[employee.data.id],
                   enabled: !_isSaving,
                   keyboardType: TextInputType.number,
+                  textInputAction: TextInputAction.done,
+                  onFieldSubmitted: (_) => _save(),
                   textAlign: TextAlign.right,
                   inputFormatters: [
                     FilteringTextInputFormatter.digitsOnly,
@@ -1456,6 +1458,8 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
             child: TextField(
               controller: _managerController,
               enabled: !_isSaving,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _save(),
               decoration: const InputDecoration(
                 labelText: 'Manager',
                 isDense: true,
@@ -1469,6 +1473,8 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
             child: TextField(
               controller: _descriptionController,
               enabled: !_isSaving,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _save(),
               decoration: const InputDecoration(
                 labelText: 'Description',
                 isDense: true,

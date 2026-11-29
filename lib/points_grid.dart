@@ -169,6 +169,65 @@ class _PointsGridState extends State<PointsGrid> {
                     )
                     .toList();
 
+          Future<void> submit() async {
+            if (selectedEmployee == null ||
+                isSaving ||
+                !formKey.currentState!.validate()) {
+              return;
+            }
+            setDialogState(() => isSaving = true);
+
+            try {
+              final database = context.read<AppDatabase>();
+              final amount = int.parse(amountController.text);
+              await database.transaction(() async {
+                final employeeDao = EmployeeDao(database);
+                final current = await employeeDao.getEmployee(
+                  selectedEmployee!.data.id,
+                );
+                if (current == null) {
+                  throw StateError('Employee was not found.');
+                }
+
+                final result =
+                    BigInt.from(current.points) + BigInt.from(amount);
+                final minPoints = -(BigInt.one << 63);
+                final maxPoints = (BigInt.one << 63) - BigInt.one;
+                if (result < minPoints || result > maxPoints) {
+                  throw StateError(
+                    'The resulting points balance is out of range.',
+                  );
+                }
+                final newEmployee = current.copyWith(points: result.toInt());
+                if (!await employeeDao.updateEmployee(newEmployee)) {
+                  throw StateError('Employee was not found.');
+                }
+                await HistoryDao(database).addEntry(
+                  actionType: 'Points adjusted',
+                  description: descriptionController.text.trim(),
+                  actor: managerController.text.trim(),
+                  employee: '${current.firstName} ${current.lastName}'.trim(),
+                  points:
+                      '${amount >= 0 ? '+' : ''}${NumberFormat().format(amount)}',
+                  undoData: HistoryDao.pointsUndoData({current.id: amount}),
+                );
+              });
+
+              if (mounted && dialogContext.mounted) {
+                Navigator.of(dialogContext).pop();
+              }
+            } catch (error) {
+              if (mounted) {
+                setDialogState(() => isSaving = false);
+                if (dialogContext.mounted) {
+                  ScaffoldMessenger.of(dialogContext).showSnackBar(
+                    SnackBar(content: Text('Could not adjust points: $error')),
+                  );
+                }
+              }
+            }
+          }
+
           return AlertDialog(
             title: const Text('Add Points'),
             content: SizedBox(
@@ -238,6 +297,8 @@ class _PointsGridState extends State<PointsGrid> {
                           controller: amountController,
                           enabled: !isSaving,
                           keyboardType: TextInputType.number,
+                          textInputAction: TextInputAction.done,
+                          onFieldSubmitted: (_) => submit(),
                           inputFormatters: [
                             FilteringTextInputFormatter.allow(
                               RegExp(r'[0-9\-]'),
@@ -258,6 +319,8 @@ class _PointsGridState extends State<PointsGrid> {
                         TextField(
                           controller: managerController,
                           enabled: !isSaving,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => submit(),
                           decoration: const InputDecoration(
                             labelText: 'Manager',
                           ),
@@ -266,6 +329,8 @@ class _PointsGridState extends State<PointsGrid> {
                         TextField(
                           controller: descriptionController,
                           enabled: !isSaving,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => submit(),
                           decoration: const InputDecoration(
                             labelText: 'Description',
                           ),
@@ -282,75 +347,7 @@ class _PointsGridState extends State<PointsGrid> {
                 child: const Text('Cancel'),
               ),
               FilledButton(
-                onPressed: selectedEmployee == null || isSaving
-                    ? null
-                    : () async {
-                        if (!formKey.currentState!.validate()) return;
-                        setDialogState(() => isSaving = true);
-
-                        try {
-                          final database = context.read<AppDatabase>();
-                          final amount = int.parse(amountController.text);
-                          await database.transaction(() async {
-                            final employeeDao = EmployeeDao(database);
-                            final current = await employeeDao.getEmployee(
-                              selectedEmployee!.data.id,
-                            );
-                            if (current == null) {
-                              throw StateError('Employee was not found.');
-                            }
-
-                            final result =
-                                BigInt.from(current.points) +
-                                BigInt.from(amount);
-                            final minPoints = -(BigInt.one << 63);
-                            final maxPoints = (BigInt.one << 63) - BigInt.one;
-                            if (result < minPoints || result > maxPoints) {
-                              throw StateError(
-                                'The resulting points balance is out of range.',
-                              );
-                            }
-                            final newEmployee = current.copyWith(
-                              points: result.toInt(),
-                            );
-                            if (!await employeeDao.updateEmployee(
-                              newEmployee,
-                            )) {
-                              throw StateError('Employee was not found.');
-                            }
-                            await HistoryDao(database).addEntry(
-                              actionType: 'Points adjusted',
-                              description: descriptionController.text.trim(),
-                              actor: managerController.text.trim(),
-                              employee:
-                                  '${current.firstName} ${current.lastName}'
-                                      .trim(),
-                              points:
-                                  '${amount >= 0 ? '+' : ''}${NumberFormat().format(amount)}',
-                              undoData: HistoryDao.pointsUndoData({
-                                current.id: amount,
-                              }),
-                            );
-                          });
-
-                          if (mounted && dialogContext.mounted) {
-                            Navigator.of(dialogContext).pop();
-                          }
-                        } catch (error) {
-                          if (mounted) {
-                            setDialogState(() => isSaving = false);
-                            if (dialogContext.mounted) {
-                              ScaffoldMessenger.of(dialogContext).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    'Could not adjust points: $error',
-                                  ),
-                                ),
-                              );
-                            }
-                          }
-                        }
-                      },
+                onPressed: selectedEmployee == null || isSaving ? null : submit,
                 child: const Text('Apply'),
               ),
             ],
@@ -1144,6 +1141,8 @@ class _AdjustPointsDialogState extends State<_AdjustPointsDialog> {
                     autofocus: true,
                     enabled: !_isSaving,
                     keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.done,
+                    onFieldSubmitted: (_) => _save(),
                     inputFormatters: [
                       FilteringTextInputFormatter.allow(RegExp(r'[0-9\-]')),
                       LengthLimitingTextInputFormatter(19),
@@ -1159,11 +1158,15 @@ class _AdjustPointsDialogState extends State<_AdjustPointsDialog> {
                   TextField(
                     controller: _manager,
                     enabled: !_isSaving,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _save(),
                     decoration: const InputDecoration(labelText: 'Manager'),
                   ),
                   TextField(
                     controller: _description,
                     enabled: !_isSaving,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _save(),
                     decoration: const InputDecoration(labelText: 'Description'),
                   ),
                   if (_error != null)
