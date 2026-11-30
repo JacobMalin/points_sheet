@@ -130,23 +130,37 @@ class _ActionsBarState extends State<ActionsBar> {
                           maxHeight: inputMaxHeight,
                         ),
                         child: multiple
-                            ? TextFormField(
-                                controller: multipleNamesController,
-                                autofocus: true,
-                                minLines: 3,
-                                maxLines: null,
-                                textAlignVertical: TextAlignVertical.top,
-                                decoration: const InputDecoration(
-                                  labelText: 'Employees',
-                                  hintText: 'Firstname Lastname\nFirstname Lastname\n...',
-                                  floatingLabelBehavior:
-                                      FloatingLabelBehavior.always,
-                                  border: OutlineInputBorder(),
+                            ? CallbackShortcuts(
+                                bindings: {
+                                  const SingleActivator(
+                                    LogicalKeyboardKey.enter,
+                                    control: true,
+                                    includeRepeats: false,
+                                  ): submit,
+                                  const SingleActivator(
+                                    LogicalKeyboardKey.numpadEnter,
+                                    control: true,
+                                    includeRepeats: false,
+                                  ): submit,
+                                },
+                                child: TextFormField(
+                                  controller: multipleNamesController,
+                                  autofocus: true,
+                                  minLines: 3,
+                                  maxLines: null,
+                                  textAlignVertical: TextAlignVertical.top,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Employees',
+                                    hintText: 'Firstname Lastname\nFirstname Lastname\n...',
+                                    floatingLabelBehavior:
+                                        FloatingLabelBehavior.always,
+                                    border: OutlineInputBorder(),
+                                  ),
+                                  validator: (value) =>
+                                      _parseEmployeeNames(value ?? '').isEmpty
+                                      ? 'Enter at least one employee'
+                                      : null,
                                 ),
-                                validator: (value) =>
-                                    _parseEmployeeNames(value ?? '').isEmpty
-                                    ? 'Enter at least one employee'
-                                    : null,
                               )
                             : Column(
                                 mainAxisSize: MainAxisSize.min,
@@ -588,7 +602,7 @@ class _ActionsBarState extends State<ActionsBar> {
           ),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
         ),
-        child: const Text('Mass add points'),
+        child: const Text(massPointsAction),
       ),
       FilledButton(
         onPressed: () => _addEmployee(context),
@@ -1175,6 +1189,7 @@ class _RewardWriteupEditorDialogState
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
   late final TextEditingController _pointsController;
+  final _pointsFocusNode = FocusNode();
 
   @override
   void initState() {
@@ -1189,7 +1204,18 @@ class _RewardWriteupEditorDialogState
   void dispose() {
     _nameController.dispose();
     _pointsController.dispose();
+    _pointsFocusNode.dispose();
     super.dispose();
+  }
+
+  void _submit() {
+    if (!_formKey.currentState!.validate()) return;
+    Navigator.of(context).pop(
+      _RewardWriteupValues(
+        _nameController.text.trim(),
+        int.parse(_pointsController.text),
+      ),
+    );
   }
 
   @override
@@ -1207,6 +1233,8 @@ class _RewardWriteupEditorDialogState
                 controller: _nameController,
                 autofocus: true,
                 textCapitalization: TextCapitalization.sentences,
+                textInputAction: TextInputAction.next,
+                onFieldSubmitted: (_) => _pointsFocusNode.requestFocus(),
                 decoration: InputDecoration(
                   labelText: widget.nameLabel,
                   border: const OutlineInputBorder(),
@@ -1218,7 +1246,10 @@ class _RewardWriteupEditorDialogState
               const SizedBox(height: 16),
               TextFormField(
                 controller: _pointsController,
+                focusNode: _pointsFocusNode,
                 keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.done,
+                onFieldSubmitted: (_) => _submit(),
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 decoration: InputDecoration(
                   labelText: widget.pointsLabel,
@@ -1241,15 +1272,7 @@ class _RewardWriteupEditorDialogState
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () {
-            if (!_formKey.currentState!.validate()) return;
-            Navigator.of(context).pop(
-              _RewardWriteupValues(
-                _nameController.text.trim(),
-                int.parse(_pointsController.text),
-              ),
-            );
-          },
+          onPressed: _submit,
           child: Text(widget.initialPoints == null ? 'Add' : 'Save'),
         ),
       ],
@@ -1272,8 +1295,10 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
   final _managerController = TextEditingController();
   final _descriptionController = TextEditingController();
   final Map<int, TextEditingController> _controllers = {};
+  final Map<int, FocusNode> _employeeFocusNodes = {};
   List<Employee> _employees = [];
   Object? _loadError;
+  String? _validationError;
   bool _isLoading = true;
   bool _isSaving = false;
 
@@ -1306,12 +1331,20 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
       for (final controller in _controllers.values) {
         controller.dispose();
       }
+      for (final node in _employeeFocusNodes.values) {
+        node.dispose();
+      }
       _controllers
         ..clear()
         ..addEntries(
           employees.map(
             (employee) => MapEntry(employee.data.id, TextEditingController()),
           ),
+        );
+      _employeeFocusNodes
+        ..clear()
+        ..addEntries(
+          employees.map((employee) => MapEntry(employee.data.id, FocusNode())),
         );
       setState(() {
         _employees = employees;
@@ -1327,8 +1360,22 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
   }
 
   Future<void> _save() async {
+    if (_isSaving || _isLoading || _loadError != null || _employees.isEmpty) {
+      return;
+    }
+    if (_controllers.values.every(
+      (controller) => controller.text.trim().isEmpty,
+    )) {
+      setState(() {
+        _validationError = 'Enter points for at least one employee.';
+      });
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
-    setState(() => _isSaving = true);
+    setState(() {
+      _isSaving = true;
+      _validationError = null;
+    });
 
     try {
       final database = context.read<AppDatabase>();
@@ -1345,20 +1392,31 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
 
           final amount = int.parse(amountText);
           if (amount == 0) continue;
+          final employeeName =
+              '${employee.data.firstName} ${employee.data.lastName}'.trim();
+          final result =
+              BigInt.from(employee.data.points) + BigInt.from(amount);
+          final minPoints = -(BigInt.one << 63);
+          final maxPoints = (BigInt.one << 63) - BigInt.one;
+          if (result < minPoints || result > maxPoints) {
+            throw StateError(
+              'The resulting points balance for $employeeName is out of range.',
+            );
+          }
           final updated = await dao.updateEmployee(
-            employee.data.copyWith(points: employee.data.points + amount),
+            employee.data.copyWith(points: result.toInt()),
           );
           if (!updated) continue;
 
-          final employeeName =
-              '${employee.data.firstName} ${employee.data.lastName}'.trim();
           employeeNames.add(employeeName);
-          pointsAdded.add('+${NumberFormat().format(amount)}');
+          pointsAdded.add(
+            '${amount > 0 ? '+' : ''}${NumberFormat().format(amount)}',
+          );
           pointChanges[employee.data.id] = amount;
         }
         if (employeeNames.isNotEmpty) {
           await historyDao.addEntry(
-            actionType: 'Mass add points',
+            actionType: massPointsAction,
             description: _descriptionController.text.trim(),
             actor: _managerController.text.trim(),
             employee: employeeNames.reversed.join('\n'),
@@ -1379,7 +1437,45 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
     }
   }
 
-  Widget _buildEmployeeRow(Employee employee, int traversalIndex) {
+  KeyEventResult _handleEmployeeArrowKey(
+    KeyEvent event,
+    int index,
+    int rowsPerColumn,
+  ) {
+    if ((event is! KeyDownEvent && event is! KeyRepeatEvent) ||
+        HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isShiftPressed ||
+        HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+
+    final row = index % rowsPerColumn;
+    final int? target;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowUp:
+        target = row > 0 ? index - 1 : null;
+      case LogicalKeyboardKey.arrowDown:
+        target = row < rowsPerColumn - 1 ? index + 1 : null;
+      case LogicalKeyboardKey.arrowLeft:
+        target = index - rowsPerColumn;
+      case LogicalKeyboardKey.arrowRight:
+        target = index + rowsPerColumn;
+      default:
+        return KeyEventResult.ignored;
+    }
+
+    if (target != null && target >= 0 && target < _employees.length) {
+      _employeeFocusNodes[_employees[target].data.id]!.requestFocus();
+    }
+    return KeyEventResult.handled;
+  }
+
+  Widget _buildEmployeeRow(
+    Employee employee,
+    int traversalIndex,
+    int rowsPerColumn,
+  ) {
     return SizedBox(
       height: _employeeRowExtent,
       child: Padding(
@@ -1398,28 +1494,43 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
               width: 60,
               child: FocusTraversalOrder(
                 order: NumericFocusOrder(traversalIndex.toDouble()),
-                child: TextFormField(
-                  controller: _controllers[employee.data.id],
-                  enabled: !_isSaving,
-                  keyboardType: TextInputType.number,
-                  textInputAction: TextInputAction.done,
-                  onFieldSubmitted: (_) => _save(),
-                  textAlign: TextAlign.right,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(18),
-                  ],
-                  decoration: const InputDecoration(
-                    hintText: '0',
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(vertical: 8),
+                child: Focus(
+                  canRequestFocus: false,
+                  onKeyEvent: (_, event) => _handleEmployeeArrowKey(
+                    event,
+                    traversalIndex,
+                    rowsPerColumn,
                   ),
-                  validator: (value) {
-                    final amount = value?.trim() ?? '';
-                    return amount.isNotEmpty && int.tryParse(amount) == null
-                        ? 'Invalid amount'
-                        : null;
-                  },
+                  child: TextFormField(
+                    controller: _controllers[employee.data.id],
+                    focusNode: _employeeFocusNodes[employee.data.id],
+                    enabled: !_isSaving,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      signed: true,
+                    ),
+                    textInputAction: TextInputAction.next,
+                    textAlign: TextAlign.right,
+                    onChanged: (value) {
+                      if (_validationError != null && value.trim().isNotEmpty) {
+                        setState(() => _validationError = null);
+                      }
+                    },
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[0-9\-]')),
+                      LengthLimitingTextInputFormatter(19),
+                    ],
+                    decoration: const InputDecoration(
+                      hintText: '0',
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(vertical: 8),
+                    ),
+                    validator: (value) {
+                      final amount = value?.trim() ?? '';
+                      return amount.isNotEmpty && int.tryParse(amount) == null
+                          ? 'Invalid amount'
+                          : null;
+                    },
+                  ),
                 ),
               ),
             ),
@@ -1436,7 +1547,7 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
             height: 20,
             child: CircularProgressIndicator(strokeWidth: 2),
           )
-        : const Text('Add points');
+        : const Text('Add/remove points');
 
     return FilledButton.tonal(
       onPressed:
@@ -1458,8 +1569,7 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
             child: TextField(
               controller: _managerController,
               enabled: !_isSaving,
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) => _save(),
+              textInputAction: TextInputAction.next,
               decoration: const InputDecoration(
                 labelText: 'Manager',
                 isDense: true,
@@ -1538,6 +1648,7 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
                 _buildEmployeeRow(
                   _employees[columnStart + row],
                   columnStart + row,
+                  employeesPerColumn,
                 ),
               SizedBox(
                 height:
@@ -1630,7 +1741,7 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
 
     return AlertDialog(
       constraints: BoxConstraints(maxWidth: dialogWidth),
-      title: const Text('Mass add points'),
+      title: const Text(massPointsAction),
       contentPadding: EdgeInsets.fromLTRB(24, 20, 24, 16),
       content: SizedBox(
         width: dialogWidth,
@@ -1664,6 +1775,11 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
         ),
       ),
       actions: [
+        if (_validationError != null)
+          Text(
+            _validationError!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
         TextButton(
           onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
@@ -1680,6 +1796,9 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
     _descriptionController.dispose();
     for (final controller in _controllers.values) {
       controller.dispose();
+    }
+    for (final node in _employeeFocusNodes.values) {
+      node.dispose();
     }
     super.dispose();
   }

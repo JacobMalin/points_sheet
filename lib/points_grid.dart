@@ -19,11 +19,53 @@ class PointsGrid extends StatefulWidget {
 
 class _PointsGridState extends State<PointsGrid> {
   static const _detailsPanelWidth = 360.0;
+  static const _minimumCardWidth = 160.0;
+  final _gridFocusNode = FocusNode();
+  double _gridWidth = 0;
+  double _cardWidth = _minimumCardWidth;
   int? _selectedEmployeeId;
   int? _dialogEmployeeId;
   Employee? _drawerEmployee;
   bool _skipDrawerAnimation = false;
   bool _restoreDrawerAnimationScheduled = false;
+
+  @override
+  void dispose() {
+    _gridFocusNode.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _handleGridKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent || !HardwareKeyboard.instance.isControlPressed) {
+      return KeyEventResult.ignored;
+    }
+
+    final key = event.logicalKey;
+    final int change;
+    if (key == LogicalKeyboardKey.minus ||
+        key == LogicalKeyboardKey.numpadSubtract) {
+      change = 1;
+    } else if (key == LogicalKeyboardKey.equal ||
+        key == LogicalKeyboardKey.add ||
+        key == LogicalKeyboardKey.numpadAdd) {
+      change = -1;
+    } else {
+      return KeyEventResult.ignored;
+    }
+
+    final maximum = math.max(1, _gridWidth ~/ _minimumCardWidth);
+    final current = _countForWidth(_gridWidth);
+    final next = (current + change).clamp(1, maximum);
+    if (next != current) {
+      setState(() => _cardWidth = _gridWidth / next);
+    }
+    return KeyEventResult.handled;
+  }
+
+  int _countForWidth(double width) {
+    final maximum = math.max(1, width ~/ _minimumCardWidth);
+    return (width / _cardWidth).round().clamp(1, maximum);
+  }
 
   Future<void> _showEmployeeDialog(
     BuildContext context,
@@ -110,7 +152,7 @@ class _PointsGridState extends State<PointsGrid> {
                         }
                       },
                       icon: const Icon(Icons.add),
-                      label: const Text('Add Points'),
+                      label: const Text('Add/Remove Points'),
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -151,6 +193,8 @@ class _PointsGridState extends State<PointsGrid> {
     final amountController = TextEditingController();
     final managerController = TextEditingController();
     final descriptionController = TextEditingController();
+    final managerFocusNode = FocusNode();
+    final descriptionFocusNode = FocusNode();
     final formKey = GlobalKey<FormState>();
     Employee? selectedEmployee;
     bool isSaving = false;
@@ -203,7 +247,7 @@ class _PointsGridState extends State<PointsGrid> {
                   throw StateError('Employee was not found.');
                 }
                 await HistoryDao(database).addEntry(
-                  actionType: 'Points adjusted',
+                  actionType: pointsAdjustmentAction,
                   description: descriptionController.text.trim(),
                   actor: managerController.text.trim(),
                   employee: '${current.firstName} ${current.lastName}'.trim(),
@@ -221,7 +265,9 @@ class _PointsGridState extends State<PointsGrid> {
                 setDialogState(() => isSaving = false);
                 if (dialogContext.mounted) {
                   ScaffoldMessenger.of(dialogContext).showSnackBar(
-                    SnackBar(content: Text('Could not adjust points: $error')),
+                    SnackBar(
+                      content: Text('Could not add/remove points: $error'),
+                    ),
                   );
                 }
               }
@@ -229,7 +275,7 @@ class _PointsGridState extends State<PointsGrid> {
           }
 
           return AlertDialog(
-            title: const Text('Add Points'),
+            title: const Text('Add/Remove Points'),
             content: SizedBox(
               width: 400,
               child: SingleChildScrollView(
@@ -297,8 +343,9 @@ class _PointsGridState extends State<PointsGrid> {
                           controller: amountController,
                           enabled: !isSaving,
                           keyboardType: TextInputType.number,
-                          textInputAction: TextInputAction.done,
-                          onFieldSubmitted: (_) => submit(),
+                          textInputAction: TextInputAction.next,
+                          onFieldSubmitted: (_) =>
+                              managerFocusNode.requestFocus(),
                           inputFormatters: [
                             FilteringTextInputFormatter.allow(
                               RegExp(r'[0-9\-]'),
@@ -318,9 +365,11 @@ class _PointsGridState extends State<PointsGrid> {
                         const SizedBox(height: 8),
                         TextField(
                           controller: managerController,
+                          focusNode: managerFocusNode,
                           enabled: !isSaving,
-                          textInputAction: TextInputAction.done,
-                          onSubmitted: (_) => submit(),
+                          textInputAction: TextInputAction.next,
+                          onSubmitted: (_) =>
+                              descriptionFocusNode.requestFocus(),
                           decoration: const InputDecoration(
                             labelText: 'Manager',
                           ),
@@ -328,6 +377,7 @@ class _PointsGridState extends State<PointsGrid> {
                         const SizedBox(height: 8),
                         TextField(
                           controller: descriptionController,
+                          focusNode: descriptionFocusNode,
                           enabled: !isSaving,
                           textInputAction: TextInputAction.done,
                           onSubmitted: (_) => submit(),
@@ -359,236 +409,261 @@ class _PointsGridState extends State<PointsGrid> {
     amountController.dispose();
     managerController.dispose();
     descriptionController.dispose();
+    managerFocusNode.dispose();
+    descriptionFocusNode.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, _) {
-        final useDetailsPanel = widget.useDetailsPanel;
-        return Consumer<AppDatabase>(
-          builder: (BuildContext context, AppDatabase database, Widget? child) {
-            return StreamBuilder(
-              stream: EmployeeDao(database).watchAllEmployees(),
-              builder: (context, asyncSnapshot) {
-                final employees = [...?asyncSnapshot.data]
-                  ..sort((a, b) {
-                    final firstNameComparison = a.data.firstName
-                        .toLowerCase()
-                        .compareTo(b.data.firstName.toLowerCase());
-                    if (firstNameComparison != 0) return firstNameComparison;
+    return Focus(
+      autofocus: true,
+      focusNode: _gridFocusNode,
+      onKeyEvent: _handleGridKey,
+      child: LayoutBuilder(
+        builder: (context, _) {
+          final useDetailsPanel = widget.useDetailsPanel;
+          return Consumer<AppDatabase>(
+            builder:
+                (BuildContext context, AppDatabase database, Widget? child) {
+                  return StreamBuilder(
+                    stream: EmployeeDao(database).watchAllEmployees(),
+                    builder: (context, asyncSnapshot) {
+                      final employees = [...?asyncSnapshot.data]
+                        ..sort((a, b) {
+                          final firstNameComparison = a.data.firstName
+                              .toLowerCase()
+                              .compareTo(b.data.firstName.toLowerCase());
+                          if (firstNameComparison != 0) {
+                            return firstNameComparison;
+                          }
 
-                    return a.data.lastName.toLowerCase().compareTo(
-                      b.data.lastName.toLowerCase(),
-                    );
-                  });
+                          return a.data.lastName.toLowerCase().compareTo(
+                            b.data.lastName.toLowerCase(),
+                          );
+                        });
 
-                if (useDetailsPanel && _dialogEmployeeId != null) {
-                  final dialogEmployeeId = _dialogEmployeeId;
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (!mounted) return;
-                    setState(() {
-                      _dialogEmployeeId = null;
-                      _selectedEmployeeId = dialogEmployeeId;
-                      for (final employee in employees) {
-                        if (employee.data.id == dialogEmployeeId) {
-                          _drawerEmployee = employee;
-                          break;
+                      if (useDetailsPanel && _dialogEmployeeId != null) {
+                        final dialogEmployeeId = _dialogEmployeeId;
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (!mounted) return;
+                          setState(() {
+                            _dialogEmployeeId = null;
+                            _selectedEmployeeId = dialogEmployeeId;
+                            for (final employee in employees) {
+                              if (employee.data.id == dialogEmployeeId) {
+                                _drawerEmployee = employee;
+                                break;
+                              }
+                            }
+                            _skipDrawerAnimation = true;
+                          });
+                          Navigator.of(context).pop();
+                        });
+                      }
+
+                      if (!useDetailsPanel && _selectedEmployeeId != null) {
+                        final selectedEmployeeId = _selectedEmployeeId;
+                        Employee? selectedEmployee;
+                        for (final employee in employees) {
+                          if (employee.data.id == selectedEmployeeId) {
+                            selectedEmployee = employee;
+                            break;
+                          }
+                        }
+                        if (selectedEmployee != null) {
+                          final employeeToOpen = selectedEmployee;
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (!mounted) return;
+                            setState(() {
+                              _selectedEmployeeId = null;
+                              _drawerEmployee = null;
+                            });
+                            _showEmployeeDialog(context, employeeToOpen);
+                          });
                         }
                       }
-                      _skipDrawerAnimation = true;
-                    });
-                    Navigator.of(context).pop();
-                  });
-                }
 
-                if (!useDetailsPanel && _selectedEmployeeId != null) {
-                  final selectedEmployeeId = _selectedEmployeeId;
-                  Employee? selectedEmployee;
-                  for (final employee in employees) {
-                    if (employee.data.id == selectedEmployeeId) {
-                      selectedEmployee = employee;
-                      break;
-                    }
-                  }
-                  if (selectedEmployee != null) {
-                    final employeeToOpen = selectedEmployee;
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (!mounted) return;
-                      setState(() {
-                        _selectedEmployeeId = null;
-                        _drawerEmployee = null;
-                      });
-                      _showEmployeeDialog(context, employeeToOpen);
-                    });
-                  }
-                }
+                      if (_selectedEmployeeId != null &&
+                          !employees.any(
+                            (employee) =>
+                                employee.data.id == _selectedEmployeeId,
+                          )) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) {
+                            setState(() => _selectedEmployeeId = null);
+                          }
+                        });
+                      }
 
-                if (_selectedEmployeeId != null &&
-                    !employees.any(
-                      (employee) => employee.data.id == _selectedEmployeeId,
-                    )) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) setState(() => _selectedEmployeeId = null);
-                  });
-                }
+                      Employee? selectedEmployee;
+                      if (_selectedEmployeeId != null) {
+                        for (final employee in employees) {
+                          if (employee.data.id == _selectedEmployeeId) {
+                            selectedEmployee = employee;
+                            break;
+                          }
+                        }
+                      }
 
-                Employee? selectedEmployee;
-                if (_selectedEmployeeId != null) {
-                  for (final employee in employees) {
-                    if (employee.data.id == _selectedEmployeeId) {
-                      selectedEmployee = employee;
-                      break;
-                    }
-                  }
-                }
-
-                Widget grid = LayoutBuilder(
-                  builder: (context, gridConstraints) {
-                    var crossAxisCount = gridConstraints.maxWidth ~/ 180;
-                    crossAxisCount = crossAxisCount > 0 ? crossAxisCount : 1;
-                    return GridView.builder(
-                      padding: const EdgeInsets.all(16),
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: crossAxisCount,
-                        crossAxisSpacing: 12,
-                        mainAxisSpacing: 12,
-                        childAspectRatio: 1.8,
-                      ),
-                      itemCount: employees.length,
-                      itemBuilder: (context, index) {
-                        final employee = employees[index];
-                        return PointCard(
-                          employee: employee,
-                          isSelected:
-                              useDetailsPanel &&
-                              employee.data.id == _selectedEmployeeId,
-                          onTap: useDetailsPanel
-                              ? () => setState(() {
-                                  if (_selectedEmployeeId == employee.data.id) {
-                                    _selectedEmployeeId = null;
-                                  } else {
-                                    _selectedEmployeeId = employee.data.id;
-                                    _drawerEmployee = employee;
-                                  }
-                                })
-                              : () => _showEmployeeDialog(context, employee),
-                        );
-                      },
-                    );
-                  },
-                );
-
-                if (!useDetailsPanel) {
-                  return Scaffold(
-                    body: grid,
-                    floatingActionButton: FloatingActionButton(
-                      onPressed: () =>
-                          _showSearchAndAdjustDialog(context, employees),
-                      child: const Icon(Icons.add),
-                    ),
-                  );
-                }
-
-                if (_skipDrawerAnimation && !_restoreDrawerAnimationScheduled) {
-                  _restoreDrawerAnimationScheduled = true;
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (!mounted) return;
-                    setState(() {
-                      _skipDrawerAnimation = false;
-                      _restoreDrawerAnimationScheduled = false;
-                    });
-                  });
-                }
-                final drawerDuration = _skipDrawerAnimation
-                    ? Duration.zero
-                    : const Duration(milliseconds: 280);
-                final drawerEmployee = selectedEmployee ?? _drawerEmployee;
-
-                return Scaffold(
-                  body: Row(
-                    children: [
-                      Expanded(
-                        child: Stack(
-                          children: [
-                            grid,
-                            AnimatedPositioned(
-                              duration: drawerDuration,
-                              curve: Curves.easeOutCubic,
-                              bottom: 16,
-                              right: 16,
-                              child: FloatingActionButton(
-                                onPressed: () => _showSearchAndAdjustDialog(
-                                  context,
-                                  employees,
+                      Widget grid = LayoutBuilder(
+                        builder: (context, gridConstraints) {
+                          _gridWidth = gridConstraints.maxWidth;
+                          final crossAxisCount = _countForWidth(_gridWidth);
+                          return GridView.builder(
+                            padding: const EdgeInsets.all(16),
+                            gridDelegate:
+                                SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: crossAxisCount,
+                                  crossAxisSpacing: 12,
+                                  mainAxisSpacing: 12,
+                                  childAspectRatio: 1.8,
                                 ),
-                                child: const Icon(Icons.add),
+                            itemCount: employees.length,
+                            itemBuilder: (context, index) {
+                              final employee = employees[index];
+                              return PointCard(
+                                employee: employee,
+                                isSelected:
+                                    useDetailsPanel &&
+                                    employee.data.id == _selectedEmployeeId,
+                                onTap: useDetailsPanel
+                                    ? () => setState(() {
+                                        if (_selectedEmployeeId ==
+                                            employee.data.id) {
+                                          _selectedEmployeeId = null;
+                                        } else {
+                                          _selectedEmployeeId =
+                                              employee.data.id;
+                                          _drawerEmployee = employee;
+                                        }
+                                      })
+                                    : () => _showEmployeeDialog(
+                                        context,
+                                        employee,
+                                      ),
+                              );
+                            },
+                          );
+                        },
+                      );
+
+                      if (!useDetailsPanel) {
+                        return Scaffold(
+                          body: grid,
+                          floatingActionButton: FloatingActionButton(
+                            onPressed: () =>
+                                _showSearchAndAdjustDialog(context, employees),
+                            child: const Icon(Icons.add),
+                          ),
+                        );
+                      }
+
+                      if (_skipDrawerAnimation &&
+                          !_restoreDrawerAnimationScheduled) {
+                        _restoreDrawerAnimationScheduled = true;
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (!mounted) return;
+                          setState(() {
+                            _skipDrawerAnimation = false;
+                            _restoreDrawerAnimationScheduled = false;
+                          });
+                        });
+                      }
+                      final drawerDuration = _skipDrawerAnimation
+                          ? Duration.zero
+                          : const Duration(milliseconds: 280);
+                      final drawerEmployee =
+                          selectedEmployee ?? _drawerEmployee;
+
+                      return Scaffold(
+                        body: Row(
+                          children: [
+                            Expanded(
+                              child: Stack(
+                                children: [
+                                  grid,
+                                  AnimatedPositioned(
+                                    duration: drawerDuration,
+                                    curve: Curves.easeOutCubic,
+                                    bottom: 16,
+                                    right: 16,
+                                    child: FloatingActionButton(
+                                      onPressed: () =>
+                                          _showSearchAndAdjustDialog(
+                                            context,
+                                            employees,
+                                          ),
+                                      child: const Icon(Icons.add),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            SizedBox(
+                              width: _detailsPanelWidth,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .surfaceContainerLow,
+                                  border: Border(
+                                    left: BorderSide(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .outlineVariant,
+                                    ),
+                                  ),
+                                ),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    const HistoryMenu(),
+                                    AnimatedPositioned(
+                                      duration: drawerDuration,
+                                      curve: Curves.easeOutCubic,
+                                      top: 0,
+                                      bottom: 0,
+                                      right: selectedEmployee == null
+                                          ? -_detailsPanelWidth
+                                          : 0,
+                                      width: _detailsPanelWidth,
+                                      onEnd: () {
+                                        if (selectedEmployee == null &&
+                                            _drawerEmployee != null) {
+                                          setState(
+                                            () => _drawerEmployee = null,
+                                          );
+                                        }
+                                      },
+                                      child: drawerEmployee == null
+                                          ? const SizedBox.shrink()
+                                          : Material(
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .surfaceContainerLow,
+                                              elevation: 8,
+                                              child: _EmployeeDetailsPanel(
+                                                employee: drawerEmployee,
+                                                onClose: () => setState(
+                                                  () => _selectedEmployeeId =
+                                                      null,
+                                                ),
+                                              ),
+                                            ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ],
                         ),
-                      ),
-                      SizedBox(
-                        width: _detailsPanelWidth,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerLow,
-                            border: Border(
-                              left: BorderSide(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .outlineVariant,
-                              ),
-                            ),
-                          ),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              const HistoryMenu(),
-                              AnimatedPositioned(
-                                duration: drawerDuration,
-                                curve: Curves.easeOutCubic,
-                                top: 0,
-                                bottom: 0,
-                                right: selectedEmployee == null
-                                    ? -_detailsPanelWidth
-                                    : 0,
-                                width: _detailsPanelWidth,
-                                onEnd: () {
-                                  if (selectedEmployee == null &&
-                                      _drawerEmployee != null) {
-                                    setState(() => _drawerEmployee = null);
-                                  }
-                                },
-                                child: drawerEmployee == null
-                                    ? const SizedBox.shrink()
-                                    : Material(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .surfaceContainerLow,
-                                        elevation: 8,
-                                        child: _EmployeeDetailsPanel(
-                                          employee: drawerEmployee,
-                                          onClose: () => setState(
-                                            () => _selectedEmployeeId = null,
-                                          ),
-                                        ),
-                                      ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            );
-          },
-        );
-      },
+                      );
+                    },
+                  );
+                },
+          );
+        },
+      ),
     );
   }
 }
@@ -1014,7 +1089,7 @@ class _EmployeeDetailsPanelState extends State<_EmployeeDetailsPanel> {
                           }
                         },
                         icon: const Icon(Icons.add),
-                        label: const Text('Add Points'),
+                        label: const Text('Add/Remove Points'),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -1067,6 +1142,8 @@ class _AdjustPointsDialogState extends State<_AdjustPointsDialog> {
   final _amount = TextEditingController();
   final _manager = TextEditingController();
   final _description = TextEditingController();
+  final _managerFocusNode = FocusNode();
+  final _descriptionFocusNode = FocusNode();
   bool _isSaving = false;
   String? _error;
 
@@ -1075,6 +1152,8 @@ class _AdjustPointsDialogState extends State<_AdjustPointsDialog> {
     _amount.dispose();
     _manager.dispose();
     _description.dispose();
+    _managerFocusNode.dispose();
+    _descriptionFocusNode.dispose();
     super.dispose();
   }
 
@@ -1104,7 +1183,7 @@ class _AdjustPointsDialogState extends State<_AdjustPointsDialog> {
           throw StateError('Employee was not found.');
         }
         await HistoryDao(database).addEntry(
-          actionType: 'Points adjusted',
+          actionType: pointsAdjustmentAction,
           description: _description.text.trim(),
           actor: _manager.text.trim(),
           employee: '${current.firstName} ${current.lastName}'.trim(),
@@ -1116,7 +1195,9 @@ class _AdjustPointsDialogState extends State<_AdjustPointsDialog> {
 
       if (mounted) Navigator.of(context).pop(updated);
     } catch (error) {
-      if (mounted) setState(() => _error = 'Could not adjust points: $error');
+      if (mounted) {
+        setState(() => _error = 'Could not add/remove points: $error');
+      }
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
@@ -1127,7 +1208,7 @@ class _AdjustPointsDialogState extends State<_AdjustPointsDialog> {
     return PopScope(
       canPop: !_isSaving,
       child: AlertDialog(
-        title: Text('Adjust points for ${widget.employee.name}'),
+        title: Text('Add/Remove Points for ${widget.employee.name}'),
         content: SizedBox(
           width: 320,
           child: Form(
@@ -1141,8 +1222,8 @@ class _AdjustPointsDialogState extends State<_AdjustPointsDialog> {
                     autofocus: true,
                     enabled: !_isSaving,
                     keyboardType: TextInputType.number,
-                    textInputAction: TextInputAction.done,
-                    onFieldSubmitted: (_) => _save(),
+                    textInputAction: TextInputAction.next,
+                    onFieldSubmitted: (_) => _managerFocusNode.requestFocus(),
                     inputFormatters: [
                       FilteringTextInputFormatter.allow(RegExp(r'[0-9\-]')),
                       LengthLimitingTextInputFormatter(19),
@@ -1157,13 +1238,15 @@ class _AdjustPointsDialogState extends State<_AdjustPointsDialog> {
                   ),
                   TextField(
                     controller: _manager,
+                    focusNode: _managerFocusNode,
                     enabled: !_isSaving,
-                    textInputAction: TextInputAction.done,
-                    onSubmitted: (_) => _save(),
+                    textInputAction: TextInputAction.next,
+                    onSubmitted: (_) => _descriptionFocusNode.requestFocus(),
                     decoration: const InputDecoration(labelText: 'Manager'),
                   ),
                   TextField(
                     controller: _description,
+                    focusNode: _descriptionFocusNode,
                     enabled: !_isSaving,
                     textInputAction: TextInputAction.done,
                     onSubmitted: (_) => _save(),
@@ -1209,10 +1292,10 @@ class PointCard extends StatelessWidget {
   final bool isSelected;
 
   static bool _isPointsHistoryEntry(HistoryTableData entry) =>
-      entry.actionType == 'Mass add points' ||
+      isMassPointsAction(entry.actionType) ||
       entry.actionType == 'Points added' ||
       entry.actionType == 'Points removed' ||
-      entry.actionType == 'Points adjusted' ||
+      isPointsAdjustmentAction(entry.actionType) ||
       entry.actionType == 'Reward redeemed' ||
       entry.actionType == 'Writeup';
 
@@ -1279,9 +1362,9 @@ class PointCard extends StatelessWidget {
             final item = entries[index];
             final entry = item.entry;
             final received =
-                entry.actionType == 'Mass add points' ||
+                isMassPointsAction(entry.actionType) ||
                 entry.actionType == 'Points added' ||
-                (entry.actionType == 'Points adjusted' &&
+                (isPointsAdjustmentAction(entry.actionType) &&
                     !(entry.points?.startsWith('-') ?? false));
             final description = entry.description.trim();
             return ListTile(
@@ -1325,11 +1408,13 @@ class PointCard extends StatelessWidget {
                     item.points!,
                     textAlign: TextAlign.right,
                     style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      color: pointsHistoryColor(
-                        context,
-                        entry.actionType,
-                        points: item.points,
-                      ),
+                      color: item.points!.startsWith('-')
+                          ? Theme.of(context).colorScheme.error
+                          : pointsHistoryColor(
+                              context,
+                              entry.actionType,
+                              points: item.points,
+                            ),
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -1556,7 +1641,7 @@ class PointCard extends StatelessWidget {
                       }
                     },
                     icon: const Icon(Icons.add),
-                    label: const Text('Add Points'),
+                    label: const Text('Add/Remove Points'),
                   ),
                 ),
                 const SizedBox(height: 16),

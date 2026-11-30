@@ -6,6 +6,15 @@ import 'package:intl/intl.dart';
 
 part 'database.g.dart';
 
+const massPointsAction = 'Mass add/remove points';
+const pointsAdjustmentAction = 'Add/remove points';
+
+bool isMassPointsAction(String actionType) =>
+    actionType == massPointsAction || actionType == 'Mass add points';
+
+bool isPointsAdjustmentAction(String actionType) =>
+    actionType == pointsAdjustmentAction || actionType == 'Points adjusted';
+
 class Employee {
   const Employee(this.data);
 
@@ -125,10 +134,11 @@ class AppDatabase extends _$AppDatabase {
         await m.addColumn(windowPositionTable, windowPositionTable.isMaximized);
       }
       if (from >= 5 && from < 12) {
-        final columns = await customSelect(
-          'PRAGMA table_info(history_table)',
-        ).get();
-        final names = columns.map((column) => column.read<String>('name')).toSet();
+        final columns = await customSelect('PRAGMA table_info(history_table)')
+            .get();
+        final names = columns
+            .map((column) => column.read<String>('name'))
+            .toSet();
         if (!names.contains('undo_data')) {
           await m.addColumn(historyTable, historyTable.undoData);
         }
@@ -249,9 +259,11 @@ class AppDatabase extends _$AppDatabase {
 
     const pointActions = {
       'Mass add points',
+      massPointsAction,
       'Points added',
       'Points removed',
       'Points adjusted',
+      pointsAdjustmentAction,
       'Reward redeemed',
       'Writeup',
     };

@@ -10,8 +10,8 @@ Color? pointsHistoryColor(
 }) {
   final colors = Theme.of(context).colorScheme;
 
-  // For Points adjusted, check if the value is negative
-  if (actionType == 'Points adjusted') {
+  if (isPointsAdjustmentAction(actionType) ||
+      isMassPointsAction(actionType)) {
     if (points != null && points.startsWith('-')) {
       return colors.error;
     }
@@ -19,10 +19,16 @@ Color? pointsHistoryColor(
   }
 
   return switch (actionType) {
-    'Mass add points' || 'Points added' => colors.primary,
+    'Points added' => colors.primary,
     'Reward redeemed' || 'Writeup' || 'Points removed' => colors.error,
     _ => null,
   };
+}
+
+String _historyActionLabel(String actionType) {
+  if (isMassPointsAction(actionType)) return massPointsAction;
+  if (isPointsAdjustmentAction(actionType)) return pointsAdjustmentAction;
+  return actionType;
 }
 
 Color _managerColor(String manager) {
@@ -80,9 +86,11 @@ class _HistoryMenuState extends State<HistoryMenu> {
     'Employee added',
     'Employees added',
     'Mass add points',
+    massPointsAction,
     'Points added',
     'Points removed',
     'Points adjusted',
+    pointsAdjustmentAction,
     'Reward redeemed',
     'Writeup',
   };
@@ -94,11 +102,12 @@ class _HistoryMenuState extends State<HistoryMenu> {
   }
 
   Future<void> _undo(HistoryTableData entry) async {
+    final actionLabel = _historyActionLabel(entry.actionType);
     final shouldUndo = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Undo this action?'),
-        content: Text('This will reverse "${entry.actionType}".'),
+        content: Text('This will reverse "$actionLabel".'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -117,7 +126,7 @@ class _HistoryMenuState extends State<HistoryMenu> {
       await context.read<AppDatabase>().undoHistoryEntry(entry.id);
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Undid ${entry.actionType}.')));
+          .showSnackBar(SnackBar(content: Text('Undid $actionLabel.')));
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -203,7 +212,7 @@ class _HistoryMenuState extends State<HistoryMenu> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                entry.actionType,
+                                _historyActionLabel(entry.actionType),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -261,16 +270,40 @@ class _HistoryMenuState extends State<HistoryMenu> {
                             ),
                             if (entry.points?.isNotEmpty ?? false) ...[
                               const SizedBox(width: 8),
-                              Text(
-                                entry.points!,
-                                textAlign: TextAlign.right,
-                                style: pointsColor == null
-                                    ? detailStyle
-                                    : detailStyle?.copyWith(
-                                        color: pointsColor,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                              ),
+                              if (isMassPointsAction(entry.actionType))
+                                Text.rich(
+                                  TextSpan(
+                                    children: [
+                                      for (final (index, points)
+                                          in entry.points!.split('\n').indexed)
+                                        TextSpan(
+                                          text:
+                                              '${index == 0 ? '' : '\n'}$points',
+                                          style: TextStyle(
+                                            color: pointsHistoryColor(
+                                              context,
+                                              entry.actionType,
+                                              points: points.trim(),
+                                            ),
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                  textAlign: TextAlign.right,
+                                  style: detailStyle,
+                                )
+                              else
+                                Text(
+                                  entry.points!,
+                                  textAlign: TextAlign.right,
+                                  style: pointsColor == null
+                                      ? detailStyle
+                                      : detailStyle?.copyWith(
+                                          color: pointsColor,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                ),
                             ],
                           ],
                         ),
