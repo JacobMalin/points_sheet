@@ -303,10 +303,18 @@ class _ActionsBarState extends State<ActionsBar> {
   }
 
   Future<void> _massAddPoints(BuildContext context) async {
-    await showDialog<void>(
+    final updatedEmployeeCount = await showDialog<int>(
       context: context,
       builder: (context) => const _MassAddPointsDialog(),
     );
+    if (updatedEmployeeCount == null || !context.mounted) return;
+
+    final message = updatedEmployeeCount == 0
+        ? 'No points were changed.'
+        : 'Points updated for $updatedEmployeeCount '
+              '${updatedEmployeeCount == 1 ? 'employee' : 'employees'}.';
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _manageRewardsAndWriteups(BuildContext context) async {
@@ -1350,6 +1358,10 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
         _employees = employees;
         _isLoading = false;
       });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || employees.isEmpty) return;
+        _employeeFocusNodes[employees.first.data.id]?.requestFocus();
+      });
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -1379,7 +1391,7 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
 
     try {
       final database = context.read<AppDatabase>();
-      await database.transaction(() async {
+      final updatedEmployeeCount = await database.transaction(() async {
         final dao = EmployeeDao(database);
         final historyDao = HistoryDao(database);
         final employeeNames = <String>[];
@@ -1424,14 +1436,15 @@ class _MassAddPointsDialogState extends State<_MassAddPointsDialog> {
             undoData: HistoryDao.pointsUndoData(pointChanges),
           );
         }
+        return employeeNames.length;
       });
 
-      if (mounted) Navigator.of(context).pop();
+      if (mounted) Navigator.of(context).pop(updatedEmployeeCount);
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Could not add points: $error')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update points: $error')),
+      );
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }

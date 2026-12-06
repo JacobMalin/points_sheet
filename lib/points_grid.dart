@@ -8,6 +8,36 @@ import 'package:points_sheet/database.dart';
 import 'package:points_sheet/history_menu.dart';
 import 'package:provider/provider.dart';
 
+class _PointsAdjustmentResult {
+  const _PointsAdjustmentResult(this.employee, this.amount);
+
+  final Employee employee;
+  final int amount;
+}
+
+String _pointsAdjustmentFeedback(Employee employee, int amount) {
+  if (amount == 0) return 'No points were changed for ${employee.name}.';
+
+  final points = NumberFormat().format(amount.abs());
+  final unit = amount == 1 || amount == -1 ? 'point' : 'points';
+  return amount > 0
+      ? 'Added $points $unit to ${employee.name}.'
+      : 'Removed $points $unit from ${employee.name}.';
+}
+
+void _showPointsAdjustmentFeedback(
+  BuildContext context,
+  _PointsAdjustmentResult adjustment,
+) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(
+        _pointsAdjustmentFeedback(adjustment.employee, adjustment.amount),
+      ),
+    ),
+  );
+}
+
 class PointsGrid extends StatefulWidget {
   const PointsGrid({super.key, required this.useDetailsPanel});
 
@@ -28,14 +58,129 @@ class _PointsGridState extends State<PointsGrid> {
   Employee? _drawerEmployee;
   bool _skipDrawerAnimation = false;
   bool _restoreDrawerAnimationScheduled = false;
+  String _searchQuery = '';
+  String _previousSearchQuery = '';
+  bool _searchIsStale = false;
+  bool _scrollToFirstMatch = false;
+  final _scrollController = ScrollController();
+
+  void _markSearchStale() {
+    if (_searchQuery.isNotEmpty) _searchIsStale = true;
+  }
+
+  void _scrollToIndex(int index, int crossAxisCount) {
+    if (!_scrollController.hasClients) return;
+
+    const padding = 16.0;
+    const spacing = 12.0;
+    final tileWidth =
+        (_gridWidth - padding * 2 - spacing * (crossAxisCount - 1)) /
+        crossAxisCount;
+    final tileHeight = tileWidth / 1.8;
+    final top = padding + (index ~/ crossAxisCount) * (tileHeight + spacing);
+    final bottom = top + tileHeight;
+
+    final position = _scrollController.position;
+    final double target;
+    if (top < position.pixels) {
+      target = top - padding;
+    } else if (bottom > position.pixels + position.viewportDimension) {
+      target = bottom + padding - position.viewportDimension;
+    } else {
+      return;
+    }
+    _scrollController.animateTo(
+      target.clamp(position.minScrollExtent, position.maxScrollExtent),
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOut,
+    );
+  }
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _gridFocusNode.dispose();
     super.dispose();
   }
 
+  bool _matchesSearch(Employee employee) =>
+      _searchQuery.isNotEmpty &&
+      employee.name.toLowerCase().contains(_searchQuery.toLowerCase());
+
+  KeyEventResult _handleSearchKey(KeyEvent event) {
+    if ((event is! KeyDownEvent && event is! KeyRepeatEvent) ||
+        !_gridFocusNode.hasPrimaryFocus) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    final isClearShortcut =
+        event.logicalKey == LogicalKeyboardKey.keyX &&
+        keyboard.isControlPressed &&
+        !keyboard.isAltPressed &&
+        !keyboard.isMetaPressed;
+    if (!isClearShortcut &&
+        (keyboard.isControlPressed ||
+            keyboard.isAltPressed ||
+            keyboard.isMetaPressed)) {
+      return KeyEventResult.ignored;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.escape || isClearShortcut) {
+      if (_searchQuery.isEmpty && _previousSearchQuery.isEmpty) {
+        return KeyEventResult.ignored;
+      }
+      setState(() {
+        _searchQuery = '';
+        _previousSearchQuery = '';
+        _searchIsStale = false;
+      });
+      return KeyEventResult.handled;
+    }
+    final isDelete = event.logicalKey == LogicalKeyboardKey.delete;
+    if (isDelete || event.logicalKey == LogicalKeyboardKey.backspace) {
+      if (_searchQuery.isEmpty && _previousSearchQuery.isEmpty) {
+        return KeyEventResult.ignored;
+      }
+      setState(() {
+        if (_searchIsStale) {
+          _searchIsStale = false;
+          if (_searchQuery.isNotEmpty) {
+            _searchQuery = _searchQuery.substring(0, _searchQuery.length - 1);
+          }
+        } else if (_previousSearchQuery.isNotEmpty &&
+            (isDelete || _searchQuery.isEmpty)) {
+          _searchQuery = _previousSearchQuery;
+          _previousSearchQuery = '';
+        } else if (_searchQuery.isNotEmpty) {
+          _searchQuery = _searchQuery.substring(0, _searchQuery.length - 1);
+        }
+        _scrollToFirstMatch = true;
+      });
+      return KeyEventResult.handled;
+    }
+
+    final character = event.character;
+    if (character == null ||
+        character.isEmpty ||
+        character.runes.any((rune) => rune < 0x20 || rune == 0x7f)) {
+      return KeyEventResult.ignored;
+    }
+    setState(() {
+      if (_searchIsStale) {
+        _previousSearchQuery = _searchQuery;
+        _searchQuery = '';
+        _searchIsStale = false;
+      }
+      _searchQuery += character;
+      _scrollToFirstMatch = true;
+    });
+    return KeyEventResult.handled;
+  }
+
   KeyEventResult _handleGridKey(FocusNode node, KeyEvent event) {
+    final searchResult = _handleSearchKey(event);
+    if (searchResult == KeyEventResult.handled) return searchResult;
+
     if (event is! KeyDownEvent || !HardwareKeyboard.instance.isControlPressed) {
       return KeyEventResult.ignored;
     }
@@ -72,6 +217,7 @@ class _PointsGridState extends State<PointsGrid> {
     Employee employee,
   ) async {
     var currentEmployee = employee;
+    String? adjustmentFeedback;
     _dialogEmployeeId = employee.data.id;
     await showDialog<void>(
       context: context,
@@ -139,15 +285,23 @@ class _PointsGridState extends State<PointsGrid> {
                             .onSecondaryContainer,
                       ),
                       onPressed: () async {
-                        final updated = await showDialog<Employee>(
-                          context: dialogContext,
-                          barrierDismissible: false,
-                          builder: (_) =>
-                              _AdjustPointsDialog(employee: currentEmployee),
-                        );
-                        if (dialogContext.mounted && updated != null) {
-                          if (currentEmployee.data.id == updated.data.id) {
-                            setDialogState(() => currentEmployee = updated);
+                        final adjustment =
+                            await showDialog<_PointsAdjustmentResult>(
+                              context: dialogContext,
+                              builder: (_) => _AdjustPointsDialog(
+                                employee: currentEmployee,
+                              ),
+                            );
+                        if (dialogContext.mounted && adjustment != null) {
+                          if (currentEmployee.data.id ==
+                              adjustment.employee.data.id) {
+                            setDialogState(() {
+                              currentEmployee = adjustment.employee;
+                              adjustmentFeedback = _pointsAdjustmentFeedback(
+                                adjustment.employee,
+                                adjustment.amount,
+                              );
+                            });
                           }
                         }
                       },
@@ -155,6 +309,14 @@ class _PointsGridState extends State<PointsGrid> {
                       label: const Text('Add/Remove Points'),
                     ),
                   ),
+                  if (adjustmentFeedback != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      adjustmentFeedback!,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(dialogContext).textTheme.bodySmall,
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   _EmployeeRewards(
                     employee: currentEmployee,
@@ -199,7 +361,7 @@ class _PointsGridState extends State<PointsGrid> {
     Employee? selectedEmployee;
     bool isSaving = false;
 
-    await showDialog<void>(
+    final adjustment = await showDialog<_PointsAdjustmentResult>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
@@ -224,7 +386,7 @@ class _PointsGridState extends State<PointsGrid> {
             try {
               final database = context.read<AppDatabase>();
               final amount = int.parse(amountController.text);
-              await database.transaction(() async {
+              final adjustment = await database.transaction(() async {
                 final employeeDao = EmployeeDao(database);
                 final current = await employeeDao.getEmployee(
                   selectedEmployee!.data.id,
@@ -255,10 +417,11 @@ class _PointsGridState extends State<PointsGrid> {
                       '${amount >= 0 ? '+' : ''}${NumberFormat().format(amount)}',
                   undoData: HistoryDao.pointsUndoData({current.id: amount}),
                 );
+                return _PointsAdjustmentResult(Employee(newEmployee), amount);
               });
 
               if (mounted && dialogContext.mounted) {
-                Navigator.of(dialogContext).pop();
+                Navigator.of(dialogContext).pop(adjustment);
               }
             } catch (error) {
               if (mounted) {
@@ -287,6 +450,7 @@ class _PointsGridState extends State<PointsGrid> {
                       if (selectedEmployee == null) ...[
                         TextField(
                           controller: searchController,
+                          autofocus: true,
                           decoration: const InputDecoration(
                             labelText: 'Search employee',
                             hintText: 'Type name...',
@@ -341,6 +505,7 @@ class _PointsGridState extends State<PointsGrid> {
                         const SizedBox(height: 16),
                         TextFormField(
                           controller: amountController,
+                          autofocus: true,
                           enabled: !isSaving,
                           keyboardType: TextInputType.number,
                           textInputAction: TextInputAction.next,
@@ -405,6 +570,9 @@ class _PointsGridState extends State<PointsGrid> {
         },
       ),
     );
+    if (adjustment != null && context.mounted) {
+      _showPointsAdjustmentFeedback(context, adjustment);
+    }
     searchController.dispose();
     amountController.dispose();
     managerController.dispose();
@@ -509,7 +677,20 @@ class _PointsGridState extends State<PointsGrid> {
                         builder: (context, gridConstraints) {
                           _gridWidth = gridConstraints.maxWidth;
                           final crossAxisCount = _countForWidth(_gridWidth);
+                          if (_scrollToFirstMatch) {
+                            _scrollToFirstMatch = false;
+                            final firstMatch = employees.indexWhere(
+                              _matchesSearch,
+                            );
+                            if (firstMatch >= 0) {
+                              WidgetsBinding.instance.addPostFrameCallback(
+                                (_) =>
+                                    _scrollToIndex(firstMatch, crossAxisCount),
+                              );
+                            }
+                          }
                           return GridView.builder(
+                            controller: _scrollController,
                             padding: const EdgeInsets.all(16),
                             gridDelegate:
                                 SliverGridDelegateWithFixedCrossAxisCount(
@@ -523,11 +704,14 @@ class _PointsGridState extends State<PointsGrid> {
                               final employee = employees[index];
                               return PointCard(
                                 employee: employee,
+                                isHighlighted: _matchesSearch(employee),
+                                searchQuery: _searchQuery,
                                 isSelected:
                                     useDetailsPanel &&
                                     employee.data.id == _selectedEmployeeId,
                                 onTap: useDetailsPanel
                                     ? () => setState(() {
+                                        _markSearchStale();
                                         if (_selectedEmployeeId ==
                                             employee.data.id) {
                                           _selectedEmployeeId = null;
@@ -537,15 +721,38 @@ class _PointsGridState extends State<PointsGrid> {
                                           _drawerEmployee = employee;
                                         }
                                       })
-                                    : () => _showEmployeeDialog(
-                                        context,
-                                        employee,
-                                      ),
+                                    : () {
+                                        setState(_markSearchStale);
+                                        _showEmployeeDialog(context, employee);
+                                      },
                               );
                             },
                           );
                         },
                       );
+
+                      if (_searchQuery.isNotEmpty) {
+                        grid = Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            grid,
+                            Positioned(
+                              left: 16,
+                              bottom: 16,
+                              child: Chip(
+                                avatar: const Icon(Icons.search, size: 18),
+                                label: Text(_searchQuery),
+                                deleteButtonTooltipMessage: '',
+                                onDeleted: () => setState(() {
+                                  _searchQuery = '';
+                                  _previousSearchQuery = '';
+                                  _searchIsStale = false;
+                                }),
+                              ),
+                            ),
+                          ],
+                        );
+                      }
 
                       if (!useDetailsPanel) {
                         return Scaffold(
@@ -1076,15 +1283,20 @@ class _EmployeeDetailsPanelState extends State<_EmployeeDetailsPanel> {
                               .onSecondaryContainer,
                         ),
                         onPressed: () async {
-                          final updated = await showDialog<Employee>(
-                            context: context,
-                            barrierDismissible: false,
-                            builder: (_) =>
-                                _AdjustPointsDialog(employee: _employee),
-                          );
-                          if (context.mounted && updated != null) {
-                            if (_employee.data.id == updated.data.id) {
-                              setState(() => _employee = updated);
+                          final adjustment =
+                              await showDialog<_PointsAdjustmentResult>(
+                                context: context,
+                                builder: (_) =>
+                                    _AdjustPointsDialog(employee: _employee),
+                              );
+                          if (context.mounted && adjustment != null) {
+                            if (_employee.data.id ==
+                                adjustment.employee.data.id) {
+                              setState(() => _employee = adjustment.employee);
+                              _showPointsAdjustmentFeedback(
+                                context,
+                                adjustment,
+                              );
                             }
                           }
                         },
@@ -1193,7 +1405,9 @@ class _AdjustPointsDialogState extends State<_AdjustPointsDialog> {
         return Employee(newEmployee);
       });
 
-      if (mounted) Navigator.of(context).pop(updated);
+      if (mounted) {
+        Navigator.of(context).pop(_PointsAdjustmentResult(updated, amount));
+      }
     } catch (error) {
       if (mounted) {
         setState(() => _error = 'Could not add/remove points: $error');
@@ -1285,11 +1499,45 @@ class PointCard extends StatelessWidget {
     required this.employee,
     this.onTap,
     this.isSelected = false,
+    this.isHighlighted = false,
+    this.searchQuery = '',
   });
 
   final Employee employee;
   final VoidCallback? onTap;
   final bool isSelected;
+  final bool isHighlighted;
+  final String searchQuery;
+
+  TextSpan _nameSpan(BuildContext context, TextStyle? style) {
+    final name = employee.name;
+    final query = searchQuery.toLowerCase();
+    if (!isHighlighted || query.isEmpty) {
+      return TextSpan(text: name, style: style);
+    }
+
+    final colorScheme = Theme.of(context).colorScheme;
+    final lowerName = name.toLowerCase();
+    final matchStyle = style?.copyWith(color: colorScheme.primary);
+    final spans = <TextSpan>[];
+    var start = 0;
+    while (true) {
+      final match = lowerName.indexOf(query, start);
+      if (match < 0) break;
+      if (match > start) {
+        spans.add(TextSpan(text: name.substring(start, match)));
+      }
+      spans.add(
+        TextSpan(
+          text: name.substring(match, match + query.length),
+          style: matchStyle,
+        ),
+      );
+      start = match + query.length;
+    }
+    if (start < name.length) spans.add(TextSpan(text: name.substring(start)));
+    return TextSpan(style: style, children: spans);
+  }
 
   static bool _isPointsHistoryEntry(HistoryTableData entry) =>
       isMassPointsAction(entry.actionType) ||
@@ -1566,6 +1814,7 @@ class PointCard extends StatelessWidget {
 
   Future<void> _showEmployeeDialog(BuildContext context) async {
     var currentEmployee = employee;
+    String? adjustmentFeedback;
 
     await showDialog<void>(
       context: context,
@@ -1628,15 +1877,22 @@ class PointCard extends StatelessWidget {
                           .onSecondaryContainer,
                     ),
                     onPressed: () async {
-                      final updated = await showDialog<Employee>(
-                        context: dialogContext,
-                        barrierDismissible: false,
-                        builder: (_) =>
-                            _AdjustPointsDialog(employee: currentEmployee),
-                      );
-                      if (dialogContext.mounted && updated != null) {
-                        if (currentEmployee.data.id == updated.data.id) {
-                          setDialogState(() => currentEmployee = updated);
+                      final adjustment =
+                          await showDialog<_PointsAdjustmentResult>(
+                            context: dialogContext,
+                            builder: (_) =>
+                                _AdjustPointsDialog(employee: currentEmployee),
+                          );
+                      if (dialogContext.mounted && adjustment != null) {
+                        if (currentEmployee.data.id ==
+                            adjustment.employee.data.id) {
+                          setDialogState(() {
+                            currentEmployee = adjustment.employee;
+                            adjustmentFeedback = _pointsAdjustmentFeedback(
+                              adjustment.employee,
+                              adjustment.amount,
+                            );
+                          });
                         }
                       }
                     },
@@ -1644,6 +1900,14 @@ class PointCard extends StatelessWidget {
                     label: const Text('Add/Remove Points'),
                   ),
                 ),
+                if (adjustmentFeedback != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    adjustmentFeedback!,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(dialogContext).textTheme.bodySmall,
+                  ),
+                ],
                 const SizedBox(height: 16),
                 StreamBuilder<List<RewardTableData>>(
                   stream: context.read<AppDatabase>().watchRewards(),
@@ -1715,9 +1979,23 @@ class PointCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Card(
       color: isSelected
-          ? Theme.of(context).colorScheme.secondaryContainer
+          ? colorScheme.secondaryContainer
+          : isHighlighted
+          ? colorScheme.tertiaryContainer
+          : null,
+      shape: isHighlighted
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(
+                color: isSelected
+                    ? colorScheme.secondary
+                    : colorScheme.tertiary,
+                width: 2,
+              ),
+            )
           : null,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -1732,9 +2010,11 @@ class PointCard extends StatelessWidget {
                   width: double.infinity,
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
-                    child: Text(
-                      employee.name,
-                      style: Theme.of(context).textTheme.titleMedium,
+                    child: Text.rich(
+                      _nameSpan(
+                        context,
+                        Theme.of(context).textTheme.titleMedium,
+                      ),
                       textAlign: TextAlign.center,
                     ),
                   ),
